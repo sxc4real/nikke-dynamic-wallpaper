@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -74,7 +77,35 @@ def _skin_identity(project_name: str) -> str:
     return re.sub(r"_([0-9a-f]{8})$", "", project_name)
 
 
-def _cleanup_old_copies(we: Path, identity: str | None = None) -> None:
+def _selected_wallpaper_paths(we: Path) -> list[str]:
+    """WE config.json 中当前上屏的壁纸文件路径，清理时必须保护这些目录。"""
+    cfg = we / "config.json"
+    found: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                low = str(key).lower()
+                if low.startswith("wallpaperconfigrecent"):
+                    continue
+                if low.startswith("selectedwallpaper") and isinstance(value, dict):
+                    for item in value.values():
+                        if isinstance(item, dict) and item.get("file"):
+                            found.append(str(item["file"]).replace("\\", "/").lower())
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    try:
+        walk(json.loads(cfg.read_text(encoding="utf-8-sig")))
+    except Exception:  # noqa: BLE001
+        return []
+    return found
+
+
+def _cleanup_old_copies(we: Path, identity: str | None = None, exclude: Path | None = None) -> None:
     """删除本工具之前一键应用的、与本次同角色同皮肤的壁纸副本（myprojects 下带标记的目录）。
 
     每次「导出并应用」复制新目录，同名壁纸旧副本会无限堆积；只清理带标记
@@ -82,15 +113,23 @@ def _cleanup_old_copies(we: Path, identity: str | None = None) -> None:
     的副本保留——用户可能同时应用多张不同壁纸，不能因应用新壁纸误删。
 
     identity：本次壁纸身份（{ship}_{name}），None 时清理所有带标记副本
-    （兼容旧版本写死 "nk2d" 的标记）。
+    （兼容旧版本写死 "nk2d" 的标记）。exclude 与 config.json 当前渲染目录始终保护。
     """
     myprojects = we / "projects" / "myprojects"
     if not myprojects.is_dir():
         return
+    exclude_resolved = exclude.resolve() if exclude else None
+    selected = _selected_wallpaper_paths(we)
     removed = 0
     for d in myprojects.iterdir():
         if not d.is_dir():
             continue
+        if exclude_resolved and d.resolve() == exclude_resolved:
+            continue
+        if selected:
+            dkey = str(d).replace("\\", "/").lower().rstrip("/")
+            if any(path == dkey or path.startswith(dkey + "/") for path in selected):
+                continue
         marker = d / MARKER_NAME
         if not marker.is_file():
             continue
@@ -106,12 +145,21 @@ def _cleanup_old_copies(we: Path, identity: str | None = None) -> None:
         print(f"[we] 已清理 {removed} 个同皮肤旧壁纸副本", flush=True)
 
 
+def _defer_cleanup_old_copies(we: Path, identity: str, exclude: Path, delay_seconds: float = 2.5) -> None:
+    """成功发出切换命令后延迟清理，避免删除仍由 WE 渲染进程占用的旧副本。"""
+
+    def _worker() -> None:
+        time.sleep(delay_seconds)
+        _cleanup_old_copies(we, identity=identity, exclude=exclude)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def apply_wallpaper(project_dir: Path) -> bool:
     we = find_wallpaper_engine_dir()
     if not we:
         return False
     identity = _skin_identity(project_dir.name)
-    _cleanup_old_copies(we, identity=identity)
     name = _ascii_copy_name(project_dir.name)
     dest = we / "projects" / "myprojects" / name
     shutil.copytree(project_dir, dest)
@@ -119,10 +167,19 @@ def apply_wallpaper(project_dir: Path) -> bool:
         (dest / MARKER_NAME).write_text(identity, encoding="utf-8")
     except OSError:
         pass
+    pj = dest / "project.json"
     index = dest / "index.html"
-    if not index.exists():
+    target = pj if pj.exists() else index
+    if not target.exists():
+        shutil.rmtree(dest, ignore_errors=True)
         return False
-    _run(str(we / "wallpaper64.exe"), ["-control", "openWallpaper", "-file", str(index)])
+    try:
+        # project.json 是 WE 官方入口，可完整载入属性和预览；仅兼容无 project.json 的旧项目。
+        _run(str(we / "wallpaper64.exe"), ["-control", "openWallpaper", "-file", str(target)])
+    except OSError:
+        shutil.rmtree(dest, ignore_errors=True)
+        return False
+    _defer_cleanup_old_copies(we, identity=identity, exclude=dest, delay_seconds=2.5)
     return True
 
 

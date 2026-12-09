@@ -118,10 +118,14 @@ palette/wallpaper/we_integration）+ `plugins/exporters/wallpaper_spine.py`（�
 ## WE 集成（we_integration.py）
 
 - 一键应用副本目录名 ASCII 化（`nk2d_<uuid8>`），标记文件 `.nk-marker` 内容 = `{ship}_{name}`
-  身份，应用前清理同身份旧副本；中文路径走 openWallpaper 会乱码（铁律）
-- project.json 属性：scalectrl/offsetx/offsety/alignment combo（`{label,value}` + 字符串 value +
-  `editable:true`），无语音/开场/互动属性（NIKKE 无这些功能，导出器不生成）
-- 壁纸模板 `wallpaper_spine.html` 的 `wallpaperPropertyListener`：首推无条件跳过版式
+  身份；中文路径走 openWallpaper 会乱码（铁律）。应用流程必须先复制新副本并用 project.json 上屏，成功发出切换后
+  再延迟清理同身份旧副本，且始终保护新副本与 config.json 中当前正在渲染的目录
+- project.json 属性：scalectrl/offsetx/offsety（scale 保持 20~300）、alignment combo（`{label,value}` + 字符串 value +
+  `editable:true`）、adjustsize（“调整位置”，默认关）、targetfps（15~200，默认 60）与 interaction；无语音/开场属性
+- 壁纸模板首推恢复由 `wallpaper-layout.js::layoutController` 统一管理：稳定 localStorage 键使用 NIKKE 项目命名空间、
+  兼容 character/ship/id/bundle/painting/name，并按 main/aim/cover pose 隔离。无本地布局时采纳 WE 首推；已有
+  本地布局时首推不覆盖，后续 slider/对齐更新并保存。adjustsize 开启后只允许拖动位置（无滚轮缩放），独占指针
+  输入并暂停点击互动；关闭后定格布局、恢复 interaction 偏好。targetfps 与动画更新共用累计真实 delta，避免低帧率变慢
 
 ## 元数据（tools/fetch_nikke_metadata.py）
 

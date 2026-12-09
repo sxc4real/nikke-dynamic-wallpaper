@@ -18,6 +18,7 @@ from core.wallpaper import (
     WALLPAPER_LAYOUT,
     bg_css_for_skin,
     export_defaults,
+    layout_storage_key,
     project_dir_name,
     project_json,
     render_template,
@@ -38,8 +39,16 @@ class WallpaperSpineExporter(ExporterPlugin):
 
         asset = skin.get("asset") or {}
         poses = asset.get("poses") or {}
-        pose = options.get("pose") or "main"
-        entry = poses.get(pose) or poses.get("main") or (poses[sorted(poses)[0]] if poses else None)
+        requested_pose = str(options.get("pose") or "main")
+        if requested_pose in poses:
+            pose = requested_pose
+        elif "main" in poses:
+            pose = "main"
+        elif poses:
+            pose = sorted(poses)[0]
+        else:
+            pose = "main"
+        entry = poses.get(pose)
         if not entry:
             raise ValueError("该皮肤无可用姿势资源，请先下载")
         src_dir = Path(options["root"]) / "resources" / asset["dir"]
@@ -84,6 +93,7 @@ class WallpaperSpineExporter(ExporterPlugin):
         html = render_template(
             "wallpaper_spine.html",
             LAYERS_JSON=json.dumps(layers, ensure_ascii=False),
+            LAYOUT_STORAGE_KEY=json.dumps(layout_storage_key(skin, "spine", pose), ensure_ascii=False),
             SPINE_RUNTIME=runtime_name,
             TITLE=title,
             BG_CSS=bg_css_for_skin(

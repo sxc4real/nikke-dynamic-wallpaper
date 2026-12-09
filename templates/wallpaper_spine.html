@@ -15,8 +15,8 @@
    （直通 alpha 的 BD2 模板此处为 true——与 NIKKE 相反，改模板必看。）
  保留的通用机制：bestSkin（选附件最多的 skin）、取景三层链（computeBounds →
  contentFrame → denseAreaFrame）、16:9 布局单一事实来源 wallpaper-layout.js、
- wallpaperPropertyListener（首推无条件跳过版式，只采纳缩放/偏移/对齐）、
- 动画选择（导出内联 ANIMATION，默认按 idle/normal 自动选）。
+ wallpaperPropertyListener（首次 WE 推送恢复路径偏好，本地布局跨随机副本持久化）、
+ 目标帧率限制与只拖动位置的调整模式、动画选择（导出内联 ANIMATION，默认按 idle/normal 自动选）。
  已删除（NIKKE 无）：互动引擎（drag/touch/mix/_faceN）、互动语音（CriWare/FEV）、
  开场 login 状态机、cutscene 独立背景图/多阶段背景组。
 ================================================================================
@@ -45,6 +45,7 @@ var CHAR_OFFSET_X = {{CHAR_OFFSET_X}}; // 角色独立偏移（只移骨架，�
 var CHAR_OFFSET_Y = {{CHAR_OFFSET_Y}}; // 角色独立偏移：画布高 %
 var ALIGNMENT = "{{ALIGNMENT}}"; // center / left-top / right-top / left-bottom / right-bottom
 var ANIMATION = {{ANIMATION}};  // 导出的初始动画名（空则按 idle/normal 自动选择）
+var LAYOUT_STORAGE_KEY = {{LAYOUT_STORAGE_KEY}};
 
 // NIKKE 贴图是预乘 alpha（atlas pma:true）：原样直传 + 预乘混合绘制。
 // 若改回直通 alpha（pma:false），此开关需置 true 并按 BD2 模板验证浅色背景不发白。
@@ -54,7 +55,31 @@ var canvas = document.getElementById("canvas");
 var gl = null, renderer = null;
 var skeletons = [], pending = new Array(LAYERS.length);
 var loadedCount = 0, lastFrame = 0;
+var fpsLimit = 60, fpsCarry = 0, renderElapsed = 0;
 var boundsCache = null;
+var _clickArmed = false, _downX = 0, _downY = 0;
+var layoutControl = WallpaperLayout.layoutController(canvas, {
+  scale: SCALE,
+  offsetX: OFFSET_X,
+  offsetY: OFFSET_Y,
+  alignment: ALIGNMENT,
+  storageKey: LAYOUT_STORAGE_KEY,
+  onChange: function (state) {
+    SCALE = state.scale;
+    OFFSET_X = state.offsetX;
+    OFFSET_Y = state.offsetY;
+    ALIGNMENT = state.alignment;
+    if (skeletons.length) applyLayout();
+  },
+  onModeChange: function (on) {
+    // 调整模式独占指针输入；清除已武装点击，关闭后恢复当前互动偏好。
+    _clickArmed = false;
+  }
+});
+SCALE = layoutControl.state.scale;
+OFFSET_X = layoutControl.state.offsetX;
+OFFSET_Y = layoutControl.state.offsetY;
+ALIGNMENT = layoutControl.state.alignment;
 
 function currentAnimName() {
   for (var i = 0; i < skeletons.length; i++) {
@@ -198,7 +223,7 @@ function getAvailableExpressions(l) {
 }
 
 function triggerInteraction() {
-  if (!ENABLE_INTERACTION || !skeletons.length || _interactBusy) return;
+  if (layoutControl.state.adjustSize || !ENABLE_INTERACTION || !skeletons.length || _interactBusy) return;
   var l0 = skeletons[0];
   var allAnimNames = l0.data.animations.map(function (a) { return a.name; });
   var idleAnim = pickAnim(l0.data);
@@ -502,10 +527,20 @@ function applyLayout() {
 }
 
 function render() {
+  // rAF 始终续排；目标帧率只跳过绘制，模型更新使用累计的真实 delta，避免低帧率变慢。
+  requestAnimationFrame(render);
+  var now = performance.now() / 1000;
+  var elapsed = Math.min(0.1, Math.max(0, now - lastFrame));
+  lastFrame = now;
+  renderElapsed += elapsed;
+  fpsCarry += elapsed;
+  var interval = 1 / fpsLimit;
+  if (fpsCarry + 0.0001 < interval) return;
+  fpsCarry = Math.max(0, fpsCarry - interval);
+  if (fpsCarry >= interval) fpsCarry %= interval;
+  var delta = Math.min(1, renderElapsed);
+  renderElapsed = 0;
   try {
-    var now = performance.now() / 1000;
-    var delta = Math.min(0.1, now - lastFrame);
-    lastFrame = now;
     if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
       canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight;
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -535,40 +570,38 @@ function render() {
   } catch (e) {
     console.error("[spine] 渲染帧异常: " + (e && e.message || e));
   }
-  requestAnimationFrame(render);
 }
 
-// WE 加载时会先推送一次"全部属性"（含 config.json 里按路径存的历史覆盖值）。
-// 版式（SCALE/OFFSET/ALIGNMENT）一律跳过首推，以导出内联值为准（预览=导出一致）；
-// 之后用户在 WE 里手动拖滑块仍会推增量并生效。
-var _initialPropsApplied = false;
+// 目标帧率由 WE 当前壁纸属性控制，15~200；切换时清空累计避免突跳。
+function applyFpsLimit(value) {
+  var fps = Number(value);
+  fpsLimit = isFinite(fps) ? Math.min(200, Math.max(15, fps)) : 60;
+  fpsCarry = 0;
+  renderElapsed = 0;
+  lastFrame = performance.now() / 1000;
+}
+
+// WE 首推恢复规则由 layoutController 统一处理：无本地布局时采纳首推；已有本地布局时
+// 首推不覆盖。后续 slider/对齐变更覆盖并保存；互动与 targetfps 每次都照常采纳。
 window.wallpaperPropertyListener = {
   applyUserProperties: function (properties) {
     try {
-      if (!_initialPropsApplied) {
-        _initialPropsApplied = true;
-        if (skeletons.length) applyLayout();
-        return;
-      }
-      if (properties.scalectrl) SCALE = properties.scalectrl.value;
-      if (properties.offsetx) OFFSET_X = properties.offsetx.value;
-      if (properties.offsety) OFFSET_Y = properties.offsety.value;
+      if (properties.targetfps) applyFpsLimit(properties.targetfps.value);
+      layoutControl.applyUserProperties(properties);
       if (properties.interaction !== undefined) {
-        ENABLE_INTERACTION = Boolean(properties.interaction.value);
-        if (!ENABLE_INTERACTION && skeletons.length) {
-          var idleAnim = pickAnim(skeletons[0].data);
-          skeletons.forEach(function (l) {
-            if (l.skeleton) l.state.setAnimation(0, idleAnim, true);
-          });
+        ENABLE_INTERACTION = properties.interaction.value === true || properties.interaction.value === 1;
+        if (!ENABLE_INTERACTION) {
+          _clickArmed = false;
+          if (skeletons.length) {
+            var idleAnim = pickAnim(skeletons[0].data);
+            skeletons.forEach(function (l) {
+              if (l.skeleton) l.state.setAnimation(0, idleAnim, true);
+            });
+          }
           _interactStep = "action";
           _playedExpressions = {};
           _interactBusy = false;
         }
-      }
-      if (properties.alignment) {
-        var av = properties.alignment.value;
-        if (typeof av === "number") ALIGNMENT = WallpaperLayout.ALIGN_ORDER[av] || ALIGNMENT;
-        else if (typeof av === "string") ALIGNMENT = av;
       }
       if (skeletons.length) applyLayout();
     } catch (e) {}
@@ -586,18 +619,24 @@ function init() {
   renderer = new spine.SceneRenderer(canvas, gl, false);
   for (var i = 0; i < LAYERS.length; i++) loadLayer(i);
 
-  var _downX = 0, _downY = 0;
   canvas.addEventListener("mousedown", function(e) {
-    if (e.button !== 0) return;
+    if (layoutControl.state.adjustSize || e.button !== 0) {
+      _clickArmed = false;
+      return;
+    }
+    _clickArmed = true;
     _downX = e.clientX; _downY = e.clientY;
   });
   canvas.addEventListener("mouseup", function(e) {
-    if (e.button !== 0) return;
-    var dist = Math.hypot(e.clientX - _downX, e.clientY - _downY);
-    if (dist < 6) {
-      triggerInteraction();
+    if (layoutControl.state.adjustSize || e.button !== 0 || !_clickArmed) {
+      _clickArmed = false;
+      return;
     }
+    _clickArmed = false;
+    var dist = Math.hypot(e.clientX - _downX, e.clientY - _downY);
+    if (dist < 6) triggerInteraction();
   });
+  canvas.addEventListener("mouseleave", function () { _clickArmed = false; });
 }
 window.addEventListener("resize", function () {
   canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight;

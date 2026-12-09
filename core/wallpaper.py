@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -96,6 +97,20 @@ def bg_css_for_skin(
     return bg_css(bg)
 
 
+def layout_storage_key(skin: dict, wallpaper_type: str, pose: str | None = None) -> str:
+    """生成不含随机导出目录的稳定布局键，并按项目、类型和 NIKKE 姿势隔离。"""
+    # 历史与新索引的身份字段不完全一致；全部纳入摘要可兼容 character/ship/id，
+    # 也兼容 bundle/painting/name。pose 额外隔离 main/aim/cover 的独立构图。
+    identity = "\0".join(
+        [
+            *(str(skin.get(key) or "") for key in ("character", "ship", "id", "bundle", "painting", "name")),
+            str(pose or "main"),
+        ]
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+    return f"nikke-dynamic-wallpaper:layout:v1:{wallpaper_type}:{digest}"
+
+
 def wallpaper_title(ship: str, name: str) -> str:
     """生成 Wallpaper Engine 壁纸标题：统一命名为 'Nikke - 角色名字'。"""
     ship = (ship or "").strip()
@@ -113,9 +128,9 @@ def project_dir_name(ship: str, name: str) -> str:
     """生成安全的壁纸项目目录名。
 
     每次导出追加 8 位随机后缀：Wallpaper Engine 按"目录路径"记忆滑块覆盖值，
-    同一目录重复导出会沿用旧覆盖值导致导出的偏移"不生效"。新目录 = 全新壁纸，
-    首次推送即导出值，所见即所得。Windows 不允许目录名以空格/点结尾，也禁止
-    <>:"/\\|?* 等字符。
+    同一目录重复导出会沿用旧覆盖值导致新的导出默认偏移"不生效"。新目录可避免
+    命中旧路径覆盖值；同一路径后续仍须采纳首次属性推送恢复用户设置。Windows 不允许
+    目录名以空格/点结尾，也禁止 <>:"/\\|?* 等字符。
     """
     ship = (ship or "").strip()
     name = (name or "").strip()
@@ -165,18 +180,21 @@ def project_json(
             "order": order,
         }
 
+    def bool_ctl(text: str, value: bool, order: int, index: int) -> dict:
+        return {
+            "text": text,
+            "type": "bool",
+            "value": bool(value),
+            "editable": True,
+            "index": index,
+            "order": order,
+        }
+
     properties = {
         "scalectrl": slider("缩放", scale_ctl, 20, 300, 103, 3),
         "offsetx": slider("水平偏移", ox, -100, 100, 101, 1),
         "offsety": slider("垂直偏移", oy, -100, 100, 102, 2),
-        "interaction": {
-            "text": "点击互动",
-            "type": "bool",
-            "value": bool(interaction),
-            "editable": True,
-            "index": 4,
-            "order": 105,
-        },
+        "interaction": bool_ctl("点击互动", interaction, 105, 5),
         "alignment": {
             "text": "对齐方式", "type": "combo",
             # WE combo 标准格式：value 是选中项的字符串值，options 是 {label,value} 对象数组。
@@ -195,6 +213,9 @@ def project_json(
             "order": 100,
         },
     }
+
+    properties["adjustsize"] = bool_ctl("调整位置", False, 109, 9)
+    properties["targetfps"] = slider("目标帧率", 60, 15, 200, 104, 4)
 
     # 角色独立偏移（只移骨架，背景不动）：仅 Spine 壁纸提供该控件
     if char_offset_x is not None:

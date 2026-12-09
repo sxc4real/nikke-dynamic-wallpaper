@@ -240,11 +240,27 @@ def main() -> int:
                 pj = json.loads((proj / "project.json").read_text(encoding="utf-8"))
                 props = pj.get("general", {}).get("properties", {})
                 check("  project.json 属性齐全",
-                      all(k in props for k in ("scalectrl", "offsetx", "offsety", "alignment")))
+                      all(k in props for k in (
+                          "scalectrl", "offsetx", "offsety", "alignment",
+                          "adjustsize", "targetfps", "interaction",
+                      )))
+                check("  scale/调整/FPS 属性范围与默认值",
+                      props.get("scalectrl", {}).get("min") == 20
+                      and props.get("scalectrl", {}).get("max") == 300
+                      and props.get("adjustsize", {}).get("value") is False
+                      and props.get("targetfps", {}).get("min") == 15
+                      and props.get("targetfps", {}).get("max") == 200
+                      and props.get("targetfps", {}).get("value") == 60)
                 check("  combo 为标准格式",
                       isinstance(props.get("alignment", {}).get("value"), str)
                       and isinstance(props.get("alignment", {}).get("options"), list))
                 html = (proj / "index.html").read_text(encoding="utf-8")
+                layout_js = (proj / "wallpaper-layout.js").read_text(encoding="utf-8")
+                check("  布局 controller/FPS/pose key 已注入",
+                      "WallpaperLayout.layoutController" in html
+                      and "applyFpsLimit" in html
+                      and "var LAYOUT_STORAGE_KEY = \"nikke-dynamic-wallpaper:layout:v1:spine:" in html
+                      and "function layoutController" in layout_js)
                 want_rt = f"spine-webgl-{t['expect']}.js"
                 have_rt = re.search(r'<script src="([^"]+\.js)"', html).group(1)
                 check(f"  运行时版本 {want_rt}", have_rt == want_rt, have_rt)

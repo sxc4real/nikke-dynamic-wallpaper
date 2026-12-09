@@ -17,8 +17,8 @@ from core.applog import setup_logging
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "frontend" / "dist"
 RESOURCES = ROOT / "resources"
-BACKEND_PORT = 8770
-STATIC_PORT = 5174
+BACKEND_PORT = 8874
+STATIC_PORT = 5192
 logger = setup_logging()
 
 # 用户级持久化：窗口尺寸/最大化 + WebView2 localStorage（收藏、音量、并发数等设置）
@@ -108,7 +108,7 @@ def ensure_runtime_dirs() -> None:
 def main() -> None:
     logger.info("app start: backend port=%s static port=%s", BACKEND_PORT, STATIC_PORT)
     ensure_runtime_dirs()
-    # 后端 API（8766）
+    # 后端 API（8864）
     if not port_open(BACKEND_PORT):
         import backend_server
 
@@ -121,7 +121,7 @@ def main() -> None:
         threading.Thread(target=_run_backend, daemon=True).start()
     else:
         logger.info("backend port %s already in use, reusing existing instance", BACKEND_PORT)
-    # 静态前端（5174，服务 frontend/dist + resources/）
+    # 静态前端（5192，服务 frontend/dist + resources/）
     try:
         server = ThreadingHTTPServer(("127.0.0.1", STATIC_PORT), Handler)
     except OSError:

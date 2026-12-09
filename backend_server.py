@@ -1,6 +1,6 @@
 """本地后端 API 服务：提供官方 CDN 下载等接口，供前端（浏览器/桌面）调用。
 
-启动: python backend_server.py [端口]   （默认 8766）
+启动: python backend_server.py [端口]   （默认 8864）
 """
 
 from __future__ import annotations
@@ -40,6 +40,18 @@ from core.registry import Registry  # noqa: E402
 from core.we_integration import apply_wallpaper  # noqa: E402
 from core.applog import setup_logging  # noqa: E402
 
+def _ensure_runtime_dirs() -> None:
+    """确保源码初次运行所需的运行时目录与空 local_skins.json 存在。"""
+    meta_dir = ROOT / "resources" / "metadata"
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    local_skins = meta_dir / "local_skins.json"
+    if not local_skins.exists():
+        local_skins.write_text("[]", encoding="utf-8")
+    for sub in ("avatars", "bundles", "extracted", "wallpapers", "exports"):
+        (ROOT / "resources" / sub).mkdir(parents=True, exist_ok=True)
+
+
+_ensure_runtime_dirs()
 registry = Registry(ROOT / "plugins").discover()
 metadata = Metadata(ROOT / "resources" / "metadata")
 library = Library(ROOT / "resources" / "library.db")
@@ -674,6 +686,10 @@ class Handler(BaseHTTPRequestHandler):
                     "outputDir": str(dirs.output),
                     "inputDir": str(dirs.input),
                 })
+            elif self.path.startswith("/api/legacy-localstorage"):
+                _mig = Path(os.environ.get("APPDATA", str(Path.home()))) / "nikke-dynamic-wallpaper" / "migrated_5173.json"
+                _items = json.loads(_mig.read_text(encoding="utf-8")) if _mig.exists() else {}
+                self._send(200, {"ok": True, "items": _items})
             elif self.path.startswith("/api/config"):
                 self._send(200, get_config())
             else:
@@ -862,10 +878,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def main(port: int = 8766) -> None:
+def main(port: int = 8864) -> None:
     """启动后端 API 服务。
 
-    注意：打包版/桌面版会以线程方式调用 main(8770) 传入端口，
+    注意：打包版/桌面版会以线程方式调用 main(8874) 传入端口，
     因此这里**不再**从 sys.argv 读端口（之前会被启动参数意外覆盖，
     导致前端连不上后端）。
     """
@@ -876,5 +892,5 @@ def main(port: int = 8766) -> None:
 
 
 if __name__ == "__main__":
-    _port = int(sys.argv[1]) if len(sys.argv) > 1 else 8766
+    _port = int(sys.argv[1]) if len(sys.argv) > 1 else 8864
     main(_port)
