@@ -815,6 +815,64 @@ onBeforeUnmount(() => {
   if (gl && renderer) renderer.dispose()
 })
 
+function captureCover() {
+  const canvas = canvasRef.value
+  if (!canvas || !gl || !renderer || !layers.length) return null
+  const oldW = canvas.width
+  const oldH = canvas.height
+  const targetW = 1280
+  const targetH = 720
+  try {
+    canvas.width = targetW
+    canvas.height = targetH
+    gl.viewport(0, 0, targetW, targetH)
+    renderer.camera.setViewport(targetW, targetH)
+    const a = WL.anchor(props.alignment)
+    const cam = WL.spineCamera(computeBounds(), targetW, targetH, {
+      scale: props.scale,
+      offsetX: props.offsetX,
+      offsetY: props.offsetY,
+      alignX: a.x,
+      alignY: a.y,
+    })
+    renderer.camera.zoom = cam.zoom
+    renderer.camera.position.x = cam.x
+    renderer.camera.position.y = cam.y
+    renderer.camera.position.z = 0
+    const charOff = WL.charOffsetWorld(props.charOffsetX, props.charOffsetY, targetW, targetH, cam.zoom || 1)
+    for (const l of layers) {
+      if (!l.skeleton) continue
+      if (!isBgLayer(l) && (charOff.x || charOff.y)) {
+        l.skeleton.x = (l.charBaseX ?? l.skeleton.x) + charOff.x
+        l.skeleton.y = (l.charBaseY ?? l.skeleton.y) + charOff.y
+      } else {
+        if (l.charBaseX !== undefined) l.skeleton.x = l.charBaseX
+        if (l.charBaseY !== undefined) l.skeleton.y = l.charBaseY
+      }
+      l.state.update(0)
+      l.state.apply(l.skeleton)
+      l.skeleton.updateWorldTransform()
+    }
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    renderer.begin()
+    for (const l of layers) {
+      if (!l.skeleton) continue
+      renderer.drawSkeleton(l.skeleton, true)
+    }
+    renderer.end()
+    return canvas.toDataURL('image/png')
+  } catch (e) {
+    return null
+  } finally {
+    canvas.width = oldW
+    canvas.height = oldH
+    gl.viewport(0, 0, oldW, oldH)
+    renderer.camera.setViewport(oldW, oldH)
+    applyLayout()
+  }
+}
+
 defineExpose({
   capture: () => {
     try {
@@ -823,6 +881,7 @@ defineExpose({
       return null
     }
   },
+  captureCover,
 })
 </script>
 

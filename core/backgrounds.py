@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 from pathlib import Path
@@ -595,14 +596,57 @@ def _friendly_name(fn: str) -> str:
     return f"{cn_title}{num_tag}{time_tag}"
 
 
-def _classify(fn: str) -> str:
-    """按关键词归类到场景分类（custom 分类不参与关键词匹配）。"""
+_BG_NAMES_CACHE: tuple[float, dict[str, str]] = (-1.0, {})
+
+
+def _load_background_names(bg_dir: Path | None = None) -> dict[str, str]:
+    """加载 GameKee 官方背景中文名映射 resources/metadata/background_names.json（带 mtime 缓存）。"""
+    global _BG_NAMES_CACHE
+    if bg_dir is not None:
+        meta_path = Path(bg_dir).parent / "metadata" / "background_names.json"
+    else:
+        meta_path = Path(__file__).resolve().parents[1] / "resources" / "metadata" / "background_names.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        mt = meta_path.stat().st_mtime
+        if _BG_NAMES_CACHE[0] == mt:
+            return _BG_NAMES_CACHE[1]
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            mapping = {str(k): str(v) for k, v in data.items() if v}
+            _BG_NAMES_CACHE = (mt, mapping)
+            return mapping
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+CN_CATEGORY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("crown_kingdom", ("皇冠王国", "皇冠城堡")),
+    ("eden", ("伊甸园", "秘密花园")),
+    ("coin_rush", ("金币之战", "金币狂潮", "游乐园", "表演厅", "All Eyes On Me", "Be My Star")),
+    ("hotspring", ("温泉", "白雪", "下雪", "冬日", "驯鹿", "结冰")),
+    ("crystal_oldtales", ("水晶", "灰姑娘", "暗物质")),
+    ("resort_beach", ("海边", "海滩", "大海", "克拉肯", "乌托邦号", "游泳池", "快艇", "丛林岛", "灯塔", "海岸", "瀑布")),
+    ("outpost", ("前哨基地", "作坊", "海盗咖啡厅", "胜利之翼号")),
+    ("the_ark", ("方舟", "外缘区", "AZX", "M.M.R.", "高中", "占卜社", "教职员室", "礼堂", "顶楼", "研究所", "研究室", "机库", "休息室", "办公室", "集体宿舍", "妮姬宿舍", "走廊", "指挥官室", "医院", "监狱", "模拟室", "体育馆", "皇家大道", "阿尼克", "T.T. STAR")),
+]
+
+
+def _classify(fn: str, display_name: str = "") -> str:
+    """按关键词归类到场景分类（优先英文文件名关键词，再回退中文显示名关键词）。"""
     clean = _clean_str(fn)
     for c in CATEGORIES:
         if c["id"] == "custom":
             continue
         if any(_clean_str(kw) in clean for kw in c["keywords"]):
             return c["id"]
+    if display_name:
+        dl = display_name.lower()
+        for cat_id, kws in CN_CATEGORY_KEYWORDS:
+            if any(kw.lower() in dl for kw in kws):
+                return cat_id
     return "wasteland_surface"
 
 
@@ -652,6 +696,7 @@ def get_available_backgrounds(bg_dir: Path, custom_dir: Path | None = None) -> l
     seen: set[str] = set()
 
     pairs: list[tuple[Path | None, str]] = [(custom_dir, "custom"), (bg_dir, "official")]
+    cn_names = _load_background_names(bg_dir)
     for directory, source in pairs:
         if not directory or not directory.is_dir():
             continue
@@ -665,7 +710,7 @@ def get_available_backgrounds(bg_dir: Path, custom_dir: Path | None = None) -> l
                 ensure_thumbnail(directory, f.name, custom_thumb_name(f.name))
                 results.append({
                     "filename": f.name,
-                    "name": _friendly_name(f.name),
+                    "name": cn_names.get(f.name) or _friendly_name(f.name),
                     "category": "custom",
                     "thumb": _thumb_rel_path(f.name, "custom"),
                     "source": "custom",
@@ -673,10 +718,11 @@ def get_available_backgrounds(bg_dir: Path, custom_dir: Path | None = None) -> l
             else:
                 # 官方缩略图缺失/被清理时自愈（正常情况下只做一次 stat）
                 ensure_thumbnail(directory, f.name)
+                display_name = cn_names.get(f.name) or _friendly_name(f.name)
                 results.append({
                     "filename": f.name,
-                    "name": _friendly_name(f.name),
-                    "category": _classify(f.name),
+                    "name": display_name,
+                    "category": _classify(f.name, display_name),
                     "thumb": _thumb_rel_path(f.name),
                     "source": "official",
                 })

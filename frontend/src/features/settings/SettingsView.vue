@@ -21,146 +21,129 @@
     </div>
 
     <div class="settings-grid">
-      <n-card title="资源目录" size="small" class="wc-card">
-        <p class="dim">
-          角色 Spine 资源与官方场景背景保存在软件资源目录中；自定义 / 扩图背景在
-          「自定义库」。扩图流程：导出到 output → 外部工具扩图 → 成品放进 input → 导入。
+      <n-card title="图鉴与数据更新" size="small" class="wc-card span-2">
+        <template #header-extra>
+          <div class="header-actions">
+            <n-button size="small" type="primary" :loading="updating" @click="updateData">
+              检查并更新
+            </n-button>
+            <n-button size="small" secondary :loading="syncingBg" @click="syncBackgrounds">
+              同步官方背景
+            </n-button>
+            <n-button size="small" secondary :loading="loadingMeta" @click="loadMetaStatus">
+              刷新状态
+            </n-button>
+          </div>
+        </template>
+        <div class="stat-strip" v-if="metaStatus">
+          <div class="mini-stat"><span>角色总数</span><b>{{ metaStatus.ships_total }}</b></div>
+          <div class="mini-stat"><span>皮肤总数</span><b>{{ metaStatus.skins_total }}</b></div>
+          <div class="mini-stat"><span>已下载皮肤</span><b>{{ metaStatus.downloaded_total }}</b></div>
+          <div class="mini-stat"><span>官方背景</span><b>{{ metaStatus.backgrounds_total ?? 0 }}</b></div>
+          <div class="mini-stat"><span>排序覆盖</span><b>{{ metaStatus.order_covered }}</b></div>
+          <div class="mini-stat"><span>最新更新</span><b>{{ metaStatus.latest_version || '–' }}</b></div>
+          <div class="mini-stat"><span>索引更新</span><b>{{ shortDate(metaStatus.order_updated_at) }}</b></div>
+        </div>
+        <p class="dim card-desc">
+          角色清单与 Spine 资产来自 nikke-db 资源站；「同步官方背景」从 GameKee 拉取原生 2048×2048 大厅背景
+          （背景库为空时全量下载，已有背景时按图像指纹自动去重、增量补新）。
         </p>
-        <div class="row">
-          <n-button size="small" type="primary" secondary @click="openDir('output')">📁 打开 output（导出）</n-button>
-          <n-button size="small" type="primary" secondary @click="openDir('input')">📁 打开 input（放扩图成品）</n-button>
-          <n-button size="small" secondary @click="openDir('custom')">📁 打开自定义库</n-button>
-          <n-button size="small" secondary @click="openDir('background')">📁 打开官方背景目录</n-button>
-          <n-button size="small" secondary @click="openDir('download')">打开下载目录</n-button>
-          <n-button size="small" secondary @click="openDir('extracted')">打开提取目录</n-button>
-        </div>
-      </n-card>
-
-      <n-card title="壁纸导出" size="small" class="wc-card">
-        <div class="row">
-          <n-button size="small" type="primary" :loading="openingWe" @click="openWe">
-            打开壁纸文件夹
-          </n-button>
-          <n-popconfirm @positive-click="cleanExports" positive-text="清理" negative-text="取消">
-            <template #trigger>
-              <n-button size="small" type="error" secondary :loading="cleaningExports">
-                清理导出目录
-              </n-button>
-            </template>
-            将删除 resources/wallpapers 下已导出的壁纸项目（以及历史截图目录 resources/exports），确定吗？
-          </n-popconfirm>
-          <span class="dim">清理后需重新导出壁纸</span>
-        </div>
-      </n-card>
-
-      <n-card title="网络" size="small" class="wc-card">
-        <div class="field">
-          <label>代理服务器</label>
-          <n-input v-model:value="proxy" placeholder="http://127.0.0.1:7890（留空不使用）" />
-        </div>
-        <div class="field">
-          <label>并发下载数</label>
-          <n-slider v-model:value="concurrency" :min="1" :max="8" />
-          <span class="dim">“下载全部 / 批量下载”时同时下载的皮肤数（单个下载不受影响）</span>
-        </div>
-      </n-card>
-
-      <n-card title="外观主题" size="small" class="wc-card">
-        <div class="field">
-          <label>界面主题</label>
-          <div class="theme-picker">
-            <div
-              v-for="t in themeOptions"
-              :key="t.key"
-              class="theme-opt"
-              :class="{ active: themeKey === t.key }"
-              @click="setTheme(t.key)"
-            >
-              <span class="theme-swatch" :class="'theme-swatch-' + t.key"></span>
-              <span class="theme-name">{{ t.label }}</span>
-              <span class="theme-check" :class="{ show: themeKey === t.key }">✓</span>
+        <div v-if="(metaStatus && (metaStatus.recent_added || []).length) || updateResult || bgSyncResult" class="report-grid">
+          <div v-if="metaStatus && (metaStatus.recent_added || []).length" class="update-box">
+            <div class="ub-title">
+              最新更新新增角色 / 皮肤
+              <span v-if="metaStatus.latest_version" class="dim ub-ts">{{ metaStatus.latest_version }}</span>
+              <span class="wc-pill green">{{ metaStatus.recent_added.length }} 项</span>
+            </div>
+            <div class="added-list">
+              <span v-for="a in metaStatus.recent_added.slice(0, 14)" :key="a.painting" class="wc-pill blue">
+                {{ a.ship }} · {{ a.name }}
+              </span>
             </div>
           </div>
-          <span class="dim">切换立即生效，选择会保存；少女漫画风含樱花粉、网点与花朵元素。</span>
-        </div>
-      </n-card>
-
-      <n-card title="提示音" size="small" class="wc-card">
-        <div class="field">
-          <label>音色</label>
-          <n-select v-model:value="soundTimbre" :options="soundOptions" size="small" />
-        </div>
-        <div class="field">
-          <label>音量（{{ soundVolume }}%）</label>
-          <n-slider v-model:value="soundVolume" :min="0" :max="100" :step="5" />
-        </div>
-        <div class="row">
-          <n-button size="small" secondary @click="previewSound">▶ 试听</n-button>
-          <span class="dim">下载完成时播放，音量 0 即静音</span>
-        </div>
-      </n-card>
-
-      <n-card title="数据更新" size="small" class="wc-card">
-        <p class="dim">
-          数据源为 nikke-db 资源站（角色 Spine 资产与角色清单，含中文名/英文名/头像）。
-          重建元数据会拉取最新角色清单与可下载目录，自动收录新角色与新皮肤。
-        </p>
-        <div class="row" style="margin-bottom: 6px">
-          <n-button size="small" type="primary" :loading="updating" @click="updateData">
-            重建元数据（同步角色清单 / 中文名 / 头像）
-          </n-button>
-        </div>
-        <div v-if="updateResult" class="update-result">
-          <div class="group-title">更新结果</div>
-          <div v-for="(s, k) in updateResult.steps || {}" :key="k" class="update-line">
-            {{ k }}：{{ s.ok ? '完成' : '失败' }}
+          <div v-if="updateResult" class="update-box">
+            <div class="ub-title">
+              本次更新执行报告
+              <span class="wc-pill" :class="updateResult.ok ? 'green' : 'rose'">
+                {{ updateResult.ok ? '已完成' : '存在失败项' }}
+              </span>
+            </div>
+            <div class="added-list">
+              <span
+                v-for="(s, k) in updateResult.steps || {}"
+                :key="k"
+                class="wc-pill"
+                :class="s.ok ? 'green' : 'rose'"
+              >
+                {{ stepLabel(k) }}：{{ s.ok ? '完成' : '失败' }}
+              </span>
+            </div>
+            <div v-if="updateResult.error" class="update-error">{{ updateResult.error }}</div>
           </div>
-          <div v-if="updateResult.error" class="update-error">{{ updateResult.error }}</div>
+          <div v-if="bgSyncResult" class="update-box">
+            <div class="ub-title">
+              官方背景同步结果
+              <span class="wc-pill" :class="bgSyncResult.ok ? 'green' : 'rose'">
+                {{ bgSyncResult.ok ? '已完成' : '存在失败项' }}
+              </span>
+            </div>
+            <div class="added-list">
+              <span class="wc-pill blue">远端清单 {{ bgSyncResult.total_remote || 0 }} 张</span>
+              <span class="wc-pill green">新下载 {{ bgSyncResult.downloaded || 0 }} 张</span>
+              <span class="wc-pill blue">本地已有 {{ (bgSyncResult.already_gk || 0) + (bgSyncResult.matched_existing || 0) }} 张</span>
+              <span v-if="bgSyncResult.elapsed !== undefined" class="wc-pill blue">耗时 {{ bgSyncResult.elapsed }}s</span>
+            </div>
+            <div v-if="bgSyncResult.error" class="update-error">{{ bgSyncResult.error }}</div>
+          </div>
         </div>
       </n-card>
 
       <n-card title="已下载资源" size="small" class="wc-card span-2">
-        <div class="row" style="margin-bottom: 10px">
-          <n-button size="small" type="primary" :loading="loading" @click="refresh">
-            刷新列表
-          </n-button>
-          <n-input
-            v-model:value="searchDl"
-            placeholder="搜索角色 / 皮肤…"
-            clearable
-            size="small"
-            style="width: 220px"
-          >
-            <template #prefix>🔍</template>
-          </n-input>
-          <n-button size="small" secondary @click="toggleAllSel">
-            {{ allSelected ? '取消全选' : '全选' }}
-          </n-button>
-          <n-popconfirm
-            :disabled="!selCount"
-            @positive-click="delSelected"
-            positive-text="删除所选"
-            negative-text="取消"
-          >
-            <template #trigger>
-              <n-button size="small" type="error" secondary :loading="deletingSel" :disabled="!selCount">
-                {{ deletingSel ? `删除所选 ${delDone}/${delTotal}` : `删除所选 (${selCount})` }}
-              </n-button>
-            </template>
-            将删除选中的 {{ selCount }} 个皮肤本地文件，确定吗？
-          </n-popconfirm>
-          <n-popconfirm @positive-click="clearAll" positive-text="全部删除" negative-text="取消">
-            <template #trigger>
-              <n-button size="small" type="error" secondary :loading="clearing">
-                删除全部已下载
-              </n-button>
-            </template>
-            将删除 extracted 目录中的所有已下载内容，且不可撤销，确定吗？
-          </n-popconfirm>
-          <span class="dim">
-            共 {{ downloaded.length }} 个皮肤
-            <span v-if="selCount"> · 已选 {{ selCount }}</span>
-          </span>
+        <div class="dl-toolbar">
+          <div class="row">
+            <n-button size="small" type="primary" :loading="loading" @click="refresh">
+              刷新列表
+            </n-button>
+            <n-input
+              v-model:value="searchDl"
+              placeholder="搜索角色 / 皮肤…"
+              clearable
+              size="small"
+              style="width: 220px"
+            >
+              <template #prefix>🔍</template>
+            </n-input>
+            <span class="dim dl-summary">
+              共 {{ downloaded.length }} 个皮肤
+              <span v-if="selCount"> · 已选 {{ selCount }}</span>
+            </span>
+          </div>
+          <div class="row">
+            <n-button size="small" secondary @click="toggleAllSel">
+              {{ allSelected ? '取消全选' : '全选' }}
+            </n-button>
+            <n-popconfirm
+              :disabled="!selCount"
+              @positive-click="delSelected"
+              positive-text="删除所选"
+              negative-text="取消"
+            >
+              <template #trigger>
+                <n-button size="small" type="error" secondary :loading="deletingSel" :disabled="!selCount">
+                  {{ deletingSel ? `删除所选 ${delDone}/${delTotal}` : `删除所选 (${selCount})` }}
+                </n-button>
+              </template>
+              将删除选中的 {{ selCount }} 个皮肤本地文件，确定吗？
+            </n-popconfirm>
+            <n-popconfirm @positive-click="clearAll" positive-text="全部删除" negative-text="取消">
+              <template #trigger>
+                <n-button size="small" type="error" secondary :loading="clearing">
+                  删除全部已下载
+                </n-button>
+              </template>
+              将删除 extracted 目录中的所有已下载内容，且不可撤销，确定吗？
+            </n-popconfirm>
+          </div>
         </div>
         <n-spin :show="loading">
           <div v-if="filteredDl.length" class="dl-list">
@@ -189,7 +172,87 @@
         </n-spin>
       </n-card>
 
-      <n-card title="关于" size="small" class="wc-card">
+      <n-card title="资源目录" size="small" class="wc-card">
+        <p class="dim card-desc">
+          角色 Spine 资源与官方场景背景保存在软件资源目录中；自定义 / 扩图背景在
+          「自定义库」。扩图流程：导出到 output → 外部工具扩图 → 成品放进 input → 导入。
+        </p>
+        <div class="row">
+          <n-button size="small" type="primary" secondary @click="openDir('output')">📁 打开 output（导出）</n-button>
+          <n-button size="small" type="primary" secondary @click="openDir('input')">📁 打开 input（放扩图成品）</n-button>
+          <n-button size="small" secondary @click="openDir('custom')">📁 打开自定义库</n-button>
+          <n-button size="small" secondary @click="openDir('background')">📁 打开官方背景目录</n-button>
+          <n-button size="small" secondary @click="openDir('download')">打开下载目录</n-button>
+          <n-button size="small" secondary @click="openDir('extracted')">打开提取目录</n-button>
+        </div>
+      </n-card>
+
+      <n-card title="壁纸导出" size="small" class="wc-card">
+        <p class="dim card-desc">管理已导出的 Wallpaper Engine 壁纸项目与历史截图。</p>
+        <div class="row">
+          <n-button size="small" type="primary" :loading="openingWe" @click="openWe">
+            打开壁纸文件夹
+          </n-button>
+          <n-popconfirm @positive-click="cleanExports" positive-text="清理" negative-text="取消">
+            <template #trigger>
+              <n-button size="small" type="error" secondary :loading="cleaningExports">
+                清理导出目录
+              </n-button>
+            </template>
+            将删除 resources/wallpapers 下已导出的壁纸项目（以及历史截图目录 resources/exports），确定吗？
+          </n-popconfirm>
+        </div>
+        <span class="dim field-hint">清理后需重新导出壁纸。</span>
+      </n-card>
+
+      <n-card title="网络" size="small" class="wc-card">
+        <div class="field">
+          <label>代理服务器</label>
+          <n-input v-model:value="proxy" placeholder="http://127.0.0.1:7890（留空自动跟随系统代理）" />
+        </div>
+        <div class="field field-last">
+          <label>并发下载数（{{ concurrency }}）</label>
+          <n-slider v-model:value="concurrency" :min="1" :max="8" />
+          <span class="dim field-hint">“下载全部 / 批量下载”时同时下载的皮肤数（单个下载不受影响）。</span>
+        </div>
+      </n-card>
+
+      <n-card title="提示音" size="small" class="wc-card">
+        <div class="field">
+          <label>音色</label>
+          <n-select v-model:value="soundTimbre" :options="soundOptions" size="small" />
+        </div>
+        <div class="field">
+          <label>音量（{{ soundVolume }}%）</label>
+          <n-slider v-model:value="soundVolume" :min="0" :max="100" :step="5" />
+        </div>
+        <div class="row">
+          <n-button size="small" secondary @click="previewSound">▶ 试听</n-button>
+          <span class="dim field-hint">下载完成时播放，音量 0 即静音</span>
+        </div>
+      </n-card>
+
+      <n-card title="外观主题" size="small" class="wc-card span-2">
+        <div class="field field-last">
+          <label>界面主题</label>
+          <div class="theme-picker">
+            <div
+              v-for="t in themeOptions"
+              :key="t.key"
+              class="theme-opt"
+              :class="{ active: themeKey === t.key }"
+              @click="setTheme(t.key)"
+            >
+              <span class="theme-swatch" :class="'theme-swatch-' + t.key"></span>
+              <span class="theme-name">{{ t.label }}</span>
+              <span class="theme-check" :class="{ show: themeKey === t.key }">✓</span>
+            </div>
+          </div>
+          <span class="dim field-hint">切换立即生效并自动保存；少女漫画风含樱花粉、网点与花朵元素。</span>
+        </div>
+      </n-card>
+
+      <n-card title="关于" size="small" class="wc-card span-2">
         <div class="about">
           <div class="about-head">
             <span class="about-logo">⚓</span>
@@ -250,6 +313,34 @@ const delDone = ref(0)
 const delTotal = ref(0)
 const updating = ref(false)
 const updateResult = ref(null)
+const syncingBg = ref(false)
+const bgSyncResult = ref(null)
+const metaStatus = ref(null)
+const loadingMeta = ref(false)
+const STEP_LABELS = {
+  manifest: '角色清单与头像',
+}
+function stepLabel(k) {
+  return STEP_LABELS[k] || k
+}
+function shortDate(val) {
+  if (!val) return '–'
+  const s = String(val).trim().replace('T', ' ')
+  const m = s.match(/^\d{4}-(\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/)
+  if (m) return m[2] ? `${m[1]} ${m[2]}` : m[1]
+  return s.slice(0, 11)
+}
+async function loadMetaStatus() {
+  loadingMeta.value = true
+  try {
+    const res = await bridge.metadataStatus()
+    if (res && res.ok) metaStatus.value = res
+  } catch (e) {
+    /* 后端未启动时忽略 */
+  } finally {
+    loadingMeta.value = false
+  }
+}
 const soundOptions = TIMBRES.map((t) => ({ label: t.name, value: t.id }))
 const soundTimbre = ref(getSoundPrefs().timbre)
 const soundVolume = ref(getSoundPrefs().volume)
@@ -448,14 +539,39 @@ async function updateData() {
     message.error(`更新失败：${e.message}`)
   } finally {
     updating.value = false
+    loadMetaStatus()
+  }
+}
+
+async function syncBackgrounds() {
+  syncingBg.value = true
+  bgSyncResult.value = null
+  try {
+    const res = await bridge.syncBackgrounds()
+    bgSyncResult.value = res
+    if (res && res.ok) {
+      const n = res.downloaded || 0
+      message.success(n ? `背景同步完成，新下载 ${n} 张官方背景` : '官方背景已是最新，无需下载')
+    } else {
+      message.error((res && res.error) || `背景同步存在失败项（失败 ${res ? res.failed || 0 : 0} 张）`)
+    }
+  } catch (e) {
+    message.error(`背景同步失败：${e.message}`)
+  } finally {
+    syncingBg.value = false
+    loadMetaStatus()
   }
 }
 
 onMounted(() => {
   refresh()
   loadConfig()
+  loadMetaStatus()
 })
-onActivated(refresh)
+onActivated(() => {
+  refresh()
+  loadMetaStatus()
+})
 onBeforeUnmount(() => {
   clearTimeout(proxyTimer)
 })
@@ -463,15 +579,15 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .page-wrap {
-  padding: 26px 30px 40px;
-  max-width: 960px;
+  padding: 28px 32px 48px;
+  max-width: 1040px;
   margin: 0 auto;
 }
 
 .page-header h1 {
   margin: 0;
   font-family: var(--font-serif);
-  font-weight: 300;
+  font-weight: 400;
   letter-spacing: 3px;
   font-size: 24px;
 }
@@ -480,7 +596,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
 .page-nav {
@@ -502,8 +618,9 @@ onBeforeUnmount(() => {
 
 .settings-grid {
   display: grid;
-  gap: 16px;
-  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
 }
 
 .span-2 {
@@ -511,28 +628,104 @@ onBeforeUnmount(() => {
 }
 
 .field {
-  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.field-last {
+  margin-bottom: 0;
 }
 
 .field label {
   display: block;
   color: var(--muted);
   font-size: 12px;
-  margin-bottom: 6px;
+}
+
+.field-hint {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.card-desc {
+  margin: 0;
+  line-height: 1.75;
 }
 
 .dim {
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.8;
+  font-size: 12.5px;
+  line-height: 1.7;
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.wc-card :deep(.n-button:not(.n-button--tiny-type)) {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+.dl-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dl-summary {
+  margin-left: auto;
+}
+
+.report-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 10px;
+}
+
+.mini-stat {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mini-stat span { font-size: 11px; color: var(--muted); }
+.mini-stat b { font-size: 13.5px; color: var(--ink); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+.update-box {
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--green) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 32%, transparent);
+}
+
+.ub-title { font-size: 12px; color: var(--ink); font-weight: 500; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ub-ts { font-size: 11.5px; font-weight: 400; }
+.added-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
 .dl-list {
   display: flex;
@@ -646,23 +839,31 @@ onBeforeUnmount(() => {
 
 /* ---- 水彩卡片皮肤：对齐主页面右侧 .panel-card 观感 ---- */
 .wc-card {
-  background: rgba(255, 255, 255, 0.6) !important;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--paper) 68%, transparent) !important;
   border: 1px solid var(--line) !important;
-  border-radius: 14px !important;
+  border-radius: 16px !important;
   box-shadow: var(--shadow-soft) !important;
 }
-.wc-card > .n-card-header {
-  padding: 14px 16px 10px;
+.wc-card :deep(.n-card-header) {
+  padding: 15px 18px 10px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--line) 65%, transparent);
 }
-.wc-card > .n-card-header .n-card-header__main {
+.wc-card :deep(.n-card-header .n-card-header__main) {
   color: var(--ink);
   font-family: var(--font-serif);
-  font-weight: 300;
+  font-weight: 400;
   letter-spacing: 2px;
   font-size: 14px;
 }
-.wc-card > .n-card__content {
-  padding: 6px 16px 16px;
+.wc-card :deep(.n-card__content) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px 18px;
   color: var(--ink);
 }
 
@@ -689,25 +890,22 @@ onBeforeUnmount(() => {
 
 /* ---- 主题选择器 ---- */
 .theme-picker {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 .theme-opt {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 10px;
-  flex: 1;
-  min-width: 140px;
-  padding: 10px 16px;
-  border-radius: 14px;
-  border: 1.5px solid rgba(74, 111, 165, 0.25);
-  background: rgba(255, 255, 255, 0.7);
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1.5px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
   cursor: pointer;
   user-select: none;
-  transition: border-color 0.3s ease-out, box-shadow 0.3s ease-out, background 0.3s ease-out;
+  transition: border-color 0.25s ease-out, box-shadow 0.25s ease-out, background 0.25s ease-out;
 }
 .theme-opt:hover {
   border-color: rgba(74, 111, 165, 0.5);

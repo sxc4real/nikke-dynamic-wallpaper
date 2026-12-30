@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
 import requests
 
+from core.network import build_session, sync_session_proxy
 from core.registry import SourcePlugin
 
 # skel 二进制第 9 字节起是 null 结尾的版本串（如 "4.0.47"/"4.1.20"），
@@ -86,16 +88,18 @@ class NikkeDBSource(SourcePlugin):
     def __init__(self) -> None:
         self.proxy: str | None = None
         self.cache_dir: Path | None = None
-        self._session: requests.Session | None = None
+        self._tls = threading.local()
 
     # ---- 内部 ----
     @property
     def session(self) -> requests.Session:
-        if self._session is None:
-            self._session = requests.Session()
-            if self.proxy:
-                self._session.proxies = {"http": self.proxy, "https": self.proxy}
-        return self._session
+        sess = getattr(self._tls, "session", None)
+        if sess is None:
+            sess = build_session(self.proxy, pool_size=8)
+            self._tls.session = sess
+        else:
+            sync_session_proxy(sess, self.proxy)
+        return sess
 
     def download_file(
         self,
@@ -112,28 +116,40 @@ class NikkeDBSource(SourcePlugin):
         """
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
-        headers: dict[str, str] = {}
-        if part.exists() and part.stat().st_size > 0:
-            headers["Range"] = f"bytes={part.stat().st_size}-"
         for attempt in range(retries):
+            if cancel_event is not None and cancel_event.is_set():
+                part.unlink(missing_ok=True)
+                return False
+            headers: dict[str, str] = {}
+            if part.exists() and part.stat().st_size > 0:
+                headers["Range"] = f"bytes={part.stat().st_size}-"
             try:
-                r = self.session.get(url, headers=headers, timeout=(10, 60), stream=True)
-                if r.status_code == 416:  # Range 超出文件尾：part 已完整
-                    os.replace(part, dest)
-                    return True
-                if r.status_code == 206:
-                    mode = "ab"
-                elif r.status_code == 200:
-                    mode = "wb"
-                    part.unlink(missing_ok=True)
-                else:
-                    return False
-                with open(part, mode) as f, r:
-                    for chunk in r.iter_content(1 << 16):
-                        if cancel_event is not None and cancel_event.is_set():
-                            part.unlink(missing_ok=True)
-                            return False
-                        f.write(chunk)
+                with self.session.get(url, headers=headers, timeout=(10, 30), stream=True) as r:
+                    if r.status_code == 416:  # Range 超出文件尾：校验 part 是否完整有效
+                        if validate is not None and part.exists():
+                            with open(part, "rb") as f:
+                                ok = validate(_prefix(f.read(), 64))
+                            if not ok:
+                                part.unlink(missing_ok=True)
+                                continue
+                        if part.exists():
+                            os.replace(part, dest)
+                            return True
+                        return False
+                    if r.status_code == 206:
+                        mode = "ab"
+                    elif r.status_code == 200:
+                        mode = "wb"
+                        part.unlink(missing_ok=True)
+                    else:
+                        return False
+                    with open(part, mode) as f:
+                        for chunk in r.iter_content(1 << 16):
+                            if cancel_event is not None and cancel_event.is_set():
+                                part.unlink(missing_ok=True)
+                                return False
+                            if chunk:
+                                f.write(chunk)
                 if validate is not None:
                     with open(part, "rb") as f:
                         ok = validate(_prefix(f.read(), 64))
@@ -146,7 +162,8 @@ class NikkeDBSource(SourcePlugin):
                 if cancel_event is not None and cancel_event.is_set():
                     part.unlink(missing_ok=True)
                     return False
-                time.sleep(1 + attempt)
+                if attempt + 1 < retries:
+                    time.sleep(min(1 + attempt, 3))
         return False
 
     def _pose_urls(self, skin_id: str, pose: str, stem: str) -> tuple[str, str, str]:

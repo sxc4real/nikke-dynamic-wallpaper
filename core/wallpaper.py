@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import math
+import os
+import re
 import uuid
 from pathlib import Path
 
@@ -12,6 +16,23 @@ from core.palette import extract_palette, find_palette_source, mode_css
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "templates"
 WALLPAPER_LAYOUT = TEMPLATES / "wallpaper-layout.js"
+
+# WE 封面文件：project.json 的 preview 字段指向它。必须是真实存在的文件——
+# WE 找不到 preview 会报 icon create err，且 WallpaperEnginePlus 手机端导入也会拒绝缺预览图的 ZIP。
+PREVIEW_NAME = "preview.jpg"
+_PREVIEW_MAX = (1280, 1280)
+_PREVIEW_FALLBACK_PALETTE = ["#1d3f6e", "#0e1b33", "#13294d", "#0b0f17"]
+_HEX6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+# Pillow 不可用/封面绘制彻底失败时的兜底 JPEG（160×90 纯色 #182438，376B）。
+_FALLBACK_PREVIEW_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUf"
+    "GhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgo"
+    "KCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCABaAKADASIAAhEBAxEB/8QAFQAB"
+    "AQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAA"
+    "AAT/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCBgLkwAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAD//2Q=="
+)
 
 
 def _vendor_file(name: str) -> Path:
@@ -151,7 +172,7 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 def project_json(
     title: str,
-    preview: str = "preview.gif",
+    preview: str = PREVIEW_NAME,
     scale: int = 100,
     offset_x: int = 0,
     offset_y: int = 0,
@@ -266,3 +287,307 @@ def render_template(name: str, **replacements) -> str:
     for key, value in replacements.items():
         text = text.replace("{{" + key + "}}", value)
     return text
+
+
+def _hex_rgb(value: str) -> tuple[int, int, int]:
+    h = value.lstrip("#")
+    if len(h) == 3:
+        h = "".join(ch * 2 for ch in h)
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _normalize_palette(palette) -> list[str]:
+    colors = [str(c) for c in (palette or []) if isinstance(c, str) and _HEX6_RE.match(str(c))]
+    if not colors:
+        colors = list(_PREVIEW_FALLBACK_PALETTE)
+    while len(colors) < 4:
+        colors.append(colors[-1])
+    return colors
+
+
+def preview_palette(skin: dict, root) -> list[str]:
+    """取色用于封面背景（与壁纸 HTML 的背景取色同源），失败时回退固定调色板。"""
+    src = find_palette_source(skin, root)
+    return _normalize_palette(extract_palette(src) if src else None)
+
+
+def _linear_gradient(width: int, height: int, stops: list[str], angle: float):
+    from PIL import Image
+
+    if len(stops) == 1:
+        return Image.new("RGB", (width, height), _hex_rgb(stops[0]))
+    colors = [_hex_rgb(color) for color in stops]
+    theta = math.radians(angle)
+    dx, dy = math.sin(theta), -math.cos(theta)
+    length = abs(width * dx) + abs(height * dy) or 1.0
+    image = Image.new("RGB", (width, height))
+    pixels = image.load()
+    last = len(colors) - 1
+    for y in range(height):
+        oy = y + 0.5 - height / 2
+        for x in range(width):
+            t = ((x + 0.5 - width / 2) * dx + oy * dy) / length + 0.5
+            t = max(0.0, min(1.0, t))
+            pos = t * last
+            index = min(int(pos), last - 1)
+            frac = pos - index
+            c0, c1 = colors[index], colors[index + 1]
+            pixels[x, y] = (
+                int(c0[0] + (c1[0] - c0[0]) * frac + 0.5),
+                int(c0[1] + (c1[1] - c0[1]) * frac + 0.5),
+                int(c0[2] + (c1[2] - c0[2]) * frac + 0.5),
+            )
+    return image
+
+
+def _radial_glow(
+    image, cx_pct: float, cy_pct: float, rx_pct: float, ry_pct: float,
+    color: str, alpha: float, stop: float = 0.6,
+) -> None:
+    width, height = image.size
+    cr, cg, cb = _hex_rgb(color)
+    cx, cy = width * cx_pct / 100.0, height * cy_pct / 100.0
+    rx = max(1.0, width * rx_pct / 100.0)
+    ry = max(1.0, height * ry_pct / 100.0)
+    pixels = image.load()
+    for y in range(height):
+        dy = (y + 0.5 - cy) / ry
+        for x in range(width):
+            dx = (x + 0.5 - cx) / rx
+            dist = math.sqrt(dx * dx + dy * dy)
+            if dist >= stop:
+                continue
+            a = alpha * (1.0 - dist / stop)
+            r, g, b = pixels[x, y]
+            pixels[x, y] = (
+                int(r + (cr - r) * a + 0.5),
+                int(g + (cg - g) * a + 0.5),
+                int(b + (cb - b) * a + 0.5),
+            )
+
+
+def _draw_cover_stars(image):
+    from PIL import Image, ImageDraw
+
+    width, height = image.size
+    layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    radius = max(1, round(min(width, height) * 0.003))
+    for xp, yp, alpha in ((20, 30, .7), (60, 15, .6), (80, 45, .5), (40, 70, .55), (90, 80, .45)):
+        x, y = width * xp / 100.0, height * yp / 100.0
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                     fill=(255, 255, 255, int(255 * alpha)))
+    return Image.alpha_composite(image.convert("RGBA"), layer).convert("RGB")
+
+
+def render_cover_background(
+    width: int, height: int, palette=None, bg: str = "monet", bg_color: str | None = None,
+):
+    from PIL import Image
+
+    width, height = max(1, int(width)), max(1, int(height))
+    colors = _normalize_palette(palette)
+    c0, c1, c2 = colors[0], colors[1], colors[2]
+    mode = str(bg or "auto").strip().lower()
+    if mode == "gradient":
+        mode = "monet"
+
+    if mode == "solid":
+        fill = bg_color if isinstance(bg_color, str) and _HEX6_RE.match(bg_color) else c0
+        return Image.new("RGB", (width, height), _hex_rgb(fill))
+
+    low_w = 480
+    low_h = max(1, round(low_w * height / width))
+    if mode == "monet":
+        base = _linear_gradient(low_w, low_h, [c0, "#0b0f17"], 160)
+        _radial_glow(base, 20, 25, 60, 70, c0, .35)
+        _radial_glow(base, 80, 20, 55, 65, c1, .30)
+        _radial_glow(base, 50, 95, 70, 80, c2, .22)
+    elif mode == "frost":
+        base = _linear_gradient(low_w, low_h, [c0, "#0b0f17"], 180)
+        _radial_glow(base, 30, 30, 45, 55, c0, .25)
+        _radial_glow(base, 75, 70, 45, 55, c1, .22)
+    elif mode == "star":
+        base = _linear_gradient(low_w, low_h, [c0, "#080c14"], 180)
+    else:
+        base = _linear_gradient(low_w, low_h, colors, 120)
+
+    image = base if base.size == (width, height) else base.resize((width, height), Image.Resampling.BICUBIC)
+    return _draw_cover_stars(image) if mode == "star" else image
+
+
+def _open_preview_source(path: Path):
+    from PIL import Image
+
+    old_limit = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = None
+    try:
+        with Image.open(path) as im:
+            return im.convert("RGBA")
+    finally:
+        Image.MAX_IMAGE_PIXELS = old_limit
+
+
+def _cover_font(size: int):
+    from PIL import ImageFont
+
+    for name in ("msyh.ttc", "msyhbd.ttc", "simhei.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(f"C:/Windows/Fonts/{name}", size)
+        except Exception:  # noqa: BLE001
+            continue
+    return ImageFont.load_default()
+
+
+def _draw_cover_title(image, title: str, subtitle: str = "") -> None:
+    from PIL import ImageDraw
+
+    title = str(title or "").strip()
+    if not title:
+        return
+    width, height = image.size
+    draw = ImageDraw.Draw(image)
+    font = _cover_font(max(20, int(height * 0.055)))
+    sub_font = _cover_font(max(14, int(height * 0.032)))
+    for text, use_font, offset_y in ((title, font, 0), (subtitle, sub_font, int(height * 0.08))):
+        if not text:
+            continue
+        try:
+            box = draw.textbbox((0, 0), text, font=use_font)
+            x = (width - (box[2] - box[0])) / 2
+            y = height * 0.52 + offset_y
+            draw.text((x + 2, y + 2), text, font=use_font, fill=(0, 0, 0))
+            draw.text((x, y), text, font=use_font, fill=(235, 240, 250))
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _save_preview(image, proj: Path) -> Path:
+    from PIL import Image
+
+    image = image.convert("RGB")
+    image.thumbnail(_PREVIEW_MAX, Image.Resampling.LANCZOS)
+    preview = Path(proj) / PREVIEW_NAME
+    temp = preview.with_name(preview.name + ".tmp")
+    try:
+        image.save(temp, "JPEG", quality=88, optimize=True)
+        os.replace(temp, preview)
+    finally:
+        temp.unlink(missing_ok=True)
+    return preview
+
+
+def _render_cover_bg_image(
+    width: int,
+    height: int,
+    bg_file=None,
+    palette=None,
+    bg: str = "monet",
+    bg_color: str | None = None,
+    bg_scale: int = 100,
+    bg_offset_x: int = 0,
+    bg_offset_y: int = 0,
+):
+    """按导出背景参数生成封面底图（RGBA）：支持背景图缩放/位移与渐变兜底。"""
+    from PIL import Image
+
+    if bg == "image" and bg_file and Path(bg_file).is_file():
+        canvas = Image.new("RGBA", (width, height), (5, 5, 16, 255))
+        src = _open_preview_source(Path(bg_file))
+        scale_factor = max(0.1, float(bg_scale or 100) / 100.0)
+        draw_w = max(1, round(width * scale_factor))
+        draw_h = max(1, round(draw_w * src.height / max(1, src.width)))
+        resized = src.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
+        # 与 CSS background-position: calc(50% + ox*width/100) calc(50% - oy*height/100) 同语义
+        anchor_x = width * 0.5 + (float(bg_offset_x or 0) / 100.0) * width
+        anchor_y = height * 0.5 - (float(bg_offset_y or 0) / 100.0) * height
+        paste_x = round(anchor_x - draw_w * 0.5)
+        paste_y = round(anchor_y - draw_h * 0.5)
+        canvas.alpha_composite(resized, dest=(paste_x, paste_y))
+        return canvas
+    return render_cover_background(width, height, palette, bg, bg_color).convert("RGBA")
+
+
+def write_preview_from_data_url(
+    proj,
+    data_url: str,
+    palette=None,
+    bg: str = "monet",
+    bg_color: str | None = None,
+    bg_file=None,
+    bg_scale: int = 100,
+    bg_offset_x: int = 0,
+    bg_offset_y: int = 0,
+) -> Path | None:
+    """把前端截取的完整立绘帧（PNG dataURL）写成 WE 封面 preview.jpg。
+
+    同步自 dynamic-wallpaper-framework：预览画布只有角色，后端按导出背景重绘
+    （支持背景图缩放/位移或渐变/纯色）再叠加角色；全透明帧拒写以免覆盖兜底图。
+    """
+    import io
+
+    from PIL import Image
+
+    if not data_url or "," not in str(data_url):
+        return None
+    try:
+        payload = base64.b64decode(str(data_url).split(",", 1)[1])
+    except Exception:  # noqa: BLE001
+        return None
+    if not payload.startswith(b"\x89PNG"):
+        return None
+    try:
+        with Image.open(io.BytesIO(payload)) as raw:
+            character = raw.convert("RGBA")
+        if character.getchannel("A").getextrema()[1] == 0:
+            return None
+        background = _render_cover_bg_image(
+            character.width,
+            character.height,
+            bg_file=bg_file,
+            palette=palette,
+            bg=bg,
+            bg_color=bg_color,
+            bg_scale=bg_scale,
+            bg_offset_x=bg_offset_x,
+            bg_offset_y=bg_offset_y,
+        )
+        merged = Image.alpha_composite(background, character)
+        return _save_preview(merged, Path(proj))
+    except Exception as ex:  # noqa: BLE001
+        print(f"[preview] 写入封面失败: {ex}", flush=True)
+        return None
+
+
+def generate_preview_image(
+    proj, image_file=None, palette=None, bg: str = "monet",
+    bg_color: str | None = None, title: str = "", subtitle: str = "",
+) -> Path:
+    """为壁纸项目生成封面 preview.jpg（已存在则保留）。
+
+    同步自 dynamic-wallpaper-framework：无论走哪条路径都保证文件落盘——
+    project.json 引用了 preview，缺文件会导致 WE 报 icon create err 且手机端拒绝导入。
+    """
+    proj = Path(proj)
+    preview = proj / PREVIEW_NAME
+    if preview.is_file():
+        return preview
+    try:
+        from PIL import Image
+
+        if image_file and Path(image_file).is_file():
+            character = _open_preview_source(Path(image_file))
+            character.thumbnail(_PREVIEW_MAX, Image.Resampling.LANCZOS)
+            background = render_cover_background(
+                character.width, character.height, palette, bg, bg_color
+            ).convert("RGBA")
+            _save_preview(Image.alpha_composite(background, character), proj)
+        else:
+            placeholder = render_cover_background(1280, 720, palette, bg, bg_color)
+            _draw_cover_title(placeholder, title, subtitle)
+            _save_preview(placeholder, proj)
+    except Exception as ex:  # noqa: BLE001
+        print(f"[preview] 生成封面失败，改用内置兜底图: {ex}", flush=True)
+    if not preview.is_file():
+        preview.write_bytes(_FALLBACK_PREVIEW_JPEG)
+    return preview

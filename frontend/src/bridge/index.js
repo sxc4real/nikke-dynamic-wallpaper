@@ -22,11 +22,16 @@ const API_ACTIONS = {
   openBackgroundDir: { path: '/api/open/background-dir', method: 'POST' },
   openWallpapersDir: { path: '/api/open/wallpapers-dir', method: 'POST' },
   listDownloaded: { path: '/api/library/downloaded', method: 'GET' },
+  metadataStatus: { path: '/api/metadata/status', method: 'GET' },
   updateMetadata: { path: '/api/metadata/update', method: 'POST' },
   exportWallpaper: { path: '/api/export', method: 'POST' },
   applyWallpaper: { path: '/api/apply', method: 'POST' },
+  discoverMobileDevices: { path: '/api/mobile/discover', method: 'GET' },
+  checkMobileTitle: { path: '/api/mobile/check-title', method: 'GET' },
+  pushToMobile: { path: '/api/mobile/push', method: 'POST' },
   getPalette: { path: '/api/palette', method: 'POST' },
   getBackgrounds: { path: '/api/backgrounds', method: 'GET' },
+  syncBackgrounds: { path: '/api/backgrounds/sync', method: 'POST' },
   upscaleBackground: { path: '/api/backgrounds/upscale', method: 'POST' },
   exportBgForOutpaint: { path: '/api/backgrounds/export-outpaint', method: 'POST' },
   importOutpaintResults: { path: '/api/backgrounds/import-outpaint', method: 'POST' },
@@ -52,6 +57,19 @@ function bodyFor(name, args) {
   if (name === 'exportWallpaper' || name === 'applyWallpaper') {
     const [ship, bundle, skinName, options] = args
     return { ship: ship || '', bundle: bundle || '', name: skinName || '', options: options || {} }
+  }
+  if (name === 'pushToMobile') {
+    const [ship, bundle, skinName, options, target] = args
+    return {
+      ship: ship || '',
+      bundle: bundle || '',
+      name: skinName || '',
+      options: options || {},
+      host: (target && target.host) || '',
+      port: (target && target.port) || 38470,
+      pairCode: (target && target.pairCode) || '',
+      replaceExisting: !!(target && target.replaceExisting),
+    }
   }
   if (name === 'getPalette') {
     const [ship, bundle, skinName, opts] = args
@@ -171,8 +189,12 @@ export const bridge = {
   getShip: (id) => call('getShip', id),
   exportWallpaper: (ship, bundle, name, options) => call('exportWallpaper', ship, bundle, name, options),
   applyWallpaper: (ship, bundle, name, options) => call('applyWallpaper', ship, bundle, name, options),
+  discoverMobileDevices: () => call('discoverMobileDevices'),
+  checkMobileTitle: (host, title, port) => call('checkMobileTitle', { host, title, port }),
+  pushToMobile: (ship, bundle, name, options, target) => call('pushToMobile', ship, bundle, name, options, target),
   getPalette: (ship, bundle, name, opts) => call('getPalette', ship, bundle, name, opts),
   getBackgrounds: (params) => call('getBackgrounds', params),
+  syncBackgrounds: () => call('syncBackgrounds'),
   upscaleBackground: (params) => call('upscaleBackground', params),
   exportBgForOutpaint: (filename) => call('exportBgForOutpaint', filename),
   importOutpaintResults: () => call('importOutpaintResults'),
@@ -191,6 +213,7 @@ export const bridge = {
   openExtractedDir: () => call('openExtractedDir'),
   openBackgroundDir: () => call('openBackgroundDir'),
   openWallpapersDir: () => call('openWallpapersDir'),
+  metadataStatus: () => call('metadataStatus'),
   updateMetadata: () => call('updateMetadata'),
   getConfig: () => call('getConfig'),
   setConfig: (cfg) => call('setConfig', cfg),

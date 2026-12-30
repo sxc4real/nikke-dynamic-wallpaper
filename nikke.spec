@@ -37,6 +37,7 @@ hiddenimports = (
     [
         "core.registry",
         "core.metadata",
+        "core.network",
         "core.library",
         "core.palette",
         "core.we_integration",

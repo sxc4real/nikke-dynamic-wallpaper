@@ -219,7 +219,7 @@
           if (typeof av === 'number') av = ALIGN_ORDER[av]
           if (ALIGNMENTS[av]) state.alignment = av
         }
-        save()
+        scheduleSave()
       }
       if (properties.adjustsize) setAdjustSize(properties.adjustsize.value === true || properties.adjustsize.value === 1)
       if (hasManaged) firstManagedPush = false

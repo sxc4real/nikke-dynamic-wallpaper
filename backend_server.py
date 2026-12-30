@@ -35,9 +35,11 @@ from core.upscaler import ALGORITHMS as UPSCALE_ALGORITHMS, upscale_background_i
 from core.library import Library  # noqa: E402
 from core.locks import named_lock  # noqa: E402
 from core.metadata import Metadata  # noqa: E402
+from core.network import resolve_proxy  # noqa: E402
 from core.palette import extract_palette, fallback_palette, find_palette_source, mode_css  # noqa: E402
 from core.registry import Registry  # noqa: E402
 from core.we_integration import apply_wallpaper  # noqa: E402
+from core.mobile_push import check_title_exists, discover_devices, push_project_to_phone  # noqa: E402
 from core.applog import setup_logging  # noqa: E402
 
 def _ensure_runtime_dirs() -> None:
@@ -110,6 +112,10 @@ def cancel_download(download_id: str) -> bool:
 _INDEX_LOCK = named_lock("nk_local_index")
 # run_tool 与提取器都会改写全局 sys.argv，必须共用同一把锁。
 _TOOL_LOCK = named_lock("nk_sysargv")
+# 元数据更新防重入锁（联网过程不占用 _TOOL_LOCK，避免阻塞皮肤下载/删除/索引重建）。
+_META_UPDATE_LOCK = threading.Lock()
+# 官方背景同步防重入锁（同样不占用 _TOOL_LOCK）。
+_BG_SYNC_LOCK = threading.Lock()
 
 
 def ensure_fresh_metadata() -> None:
@@ -294,44 +300,112 @@ def run_tool(name: str, args: list[str] | None = None, timeout: int = 600) -> tu
 
 
 def finish_metadata_update() -> None:
-    """同步完成后重建本地索引并刷新内存元数据/资源库。"""
+    """同步完成后重建本地索引、更新排序表并刷新内存元数据/资源库。"""
     run_tool("build_local_index", timeout=120)
+    try:
+        run_tool("build_release_order", timeout=60)
+    except Exception:  # noqa: BLE001
+        pass
     metadata.reload()
     refresh_library()
 
 
-def run_metadata_update() -> dict:
-    """重建 NIKKE 元数据：nikke-db 角色清单(l2d.json) → l2d/ 目录列表 → ships/skins/characters → 索引。
+def get_metadata_status() -> dict:
+    """图鉴与数据更新面板汇总状态（供设置页首屏回显）。"""
+    md = ROOT / "resources" / "metadata"
+    ro = _read_json(md / "release_order.json", {})
+    ur = _read_json(md / "update_report.json", {})
+    dirs = background_dirs(ROOT)
+    bgs = get_available_backgrounds(dirs.official, dirs.custom)
+    official_total = sum(1 for b in bgs if b.get("source") == "official")
+    custom_total = sum(1 for b in bgs if b.get("source") == "custom")
+    return {
+        "ok": True,
+        "ships_total": len(metadata.ships()),
+        "skins_total": len(metadata.skins()),
+        "downloaded_total": len(downloaded_with_painting()),
+        "backgrounds_total": official_total,
+        "custom_backgrounds_total": custom_total,
+        "order_covered": ro.get("skins_covered", 0),
+        "snapshots_count": ro.get("snapshots_count", 0),
+        "latest_version": ro.get("latest_version") or ur.get("latest_date") or "",
+        "order_updated_at": ro.get("updated_at") or ur.get("updated_at") or "",
+        "recent_added": ro.get("recent_added") or ur.get("added") or [],
+    }
 
-    manifest 步骤联网拉取 nikke-db 的角色清单（角色名/中文名/f 字段）与可下载目录列表；
+
+def run_background_sync() -> dict:
+    """从 GameKee 同步官方大厅背景（空目录全量下载，已有目录感知哈希增量补新）。"""
+    if not _BG_SYNC_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "官方背景正在同步中，请稍候"}
+    try:
+        import importlib.util
+
+        path = ROOT / "tools" / "sync_gamekee_backgrounds.py"
+        spec = importlib.util.spec_from_file_location("_pack_tool_sync_gamekee_backgrounds", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _emit_stage("正在同步官方背景")
+        return mod.sync_backgrounds(
+            dry_run=False,
+            emit=lambda msg: (
+                print(f"[bg-sync] {msg}", flush=True),
+                _emit_stage("正在同步官方背景", detail=msg),
+            ),
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.exception("同步官方背景失败")
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    finally:
+        _BG_SYNC_LOCK.release()
+
+
+def run_metadata_update() -> dict:
+    """重建 NIKKE 元数据：nikke-db 角色清单(l2d.json) → l2d/ 目录列表 → ships/skins/characters → 头像 → 索引。
+
+    联网步骤直接调用 fetch_nikke_metadata.build_metadata（不占用全局 _TOOL_LOCK），
+    避免元数据更新期间阻塞皮肤下载/删除/本地索引重建；
     失败不阻断其余步骤（回退本地缓存），但会在结果里标为失败。
-    任一步工具抛异常也只标 fail、不冒泡（工具崩了不该让整个接口 500）。
     """
+    if not _META_UPDATE_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "元数据正在更新中，请稍候", "steps": {}}
     report: dict = {"ok": True, "steps": {}}
-    for step, tool, timeout in (
-        ("manifest", "fetch_nikke_metadata", 300),
-    ):
+    try:
         try:
-            rc, out, err = run_tool(tool, timeout=timeout)
-            report["steps"][step] = {
+            import importlib.util
+
+            path = ROOT / "tools" / "fetch_nikke_metadata.py"
+            spec = importlib.util.spec_from_file_location("_pack_tool_fetch_nikke_metadata_direct", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _emit_stage("正在更新角色清单与头像")
+            rc, out_text = mod.build_metadata(
+                no_avatars=False,
+                proxy=(config.get("proxy") or "").strip() or None,
+                emit=lambda msg: print(f"[meta] {msg}", flush=True),
+            )
+            report["steps"]["manifest"] = {
                 "ok": rc == 0,
-                "output": out.decode("utf-8", "ignore")[-3000:],
-                "error": err.decode("utf-8", "ignore")[-800:],
+                "output": out_text[-3000:],
+                "error": "",
             }
         except Exception as e:  # noqa: BLE001
-            report["steps"][step] = {
+            report["steps"]["manifest"] = {
                 "ok": False,
                 "output": "",
                 "error": f"{type(e).__name__}: {e}"[:800],
             }
-        if not report["steps"][step]["ok"]:
+        if not report["steps"]["manifest"]["ok"]:
             report["ok"] = False
-    try:
-        finish_metadata_update()
-    except Exception as e:  # noqa: BLE001
-        report["ok"] = False
-        report["finalize_error"] = f"{type(e).__name__}: {e}"[:800]
-    return report
+        try:
+            with _INDEX_LOCK:
+                finish_metadata_update()
+        except Exception as e:  # noqa: BLE001
+            report["ok"] = False
+            report["finalize_error"] = f"{type(e).__name__}: {e}"[:800]
+        return report
+    finally:
+        _META_UPDATE_LOCK.release()
 
 
 def local_skin_asset(ship: str, bundle: str, name: str | None = None) -> dict | None:
@@ -405,6 +479,31 @@ def _export_project(ship: str, bundle: str, name: str | None, options: dict) -> 
         )
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"导出失败: {e}") from e
+    # 封面：前端截取的完整立绘帧优先与导出背景合成为 preview.jpg（含人物！），
+    # 避免只把纯黑/纯背景图当封面。失败或无前端帧时保留导出器兜底封面。
+    preview_data = opts.get("previewImage")
+    if preview_data:
+        try:
+            from core.backgrounds import resolve_background_file
+            from core.wallpaper import preview_palette, write_preview_from_data_url
+
+            bg_mode = opts.get("bg", "image" if opts.get("bgImage") else "monet")
+            bg_file = None
+            if bg_mode == "image" and opts.get("bgImage"):
+                bg_file = resolve_background_file(ROOT, opts.get("bgImage"))
+            write_preview_from_data_url(
+                Path(proj),
+                str(preview_data),
+                palette=preview_palette({**skin, "asset": asset}, ROOT),
+                bg=bg_mode,
+                bg_color=opts.get("bgColor"),
+                bg_file=bg_file,
+                bg_scale=int(opts.get("bgScale", 100) or 100),
+                bg_offset_x=int(opts.get("bgOffsetX", 0) or 0),
+                bg_offset_y=int(opts.get("bgOffsetY", 0) or 0),
+            )
+        except Exception as ex:  # noqa: BLE001
+            print(f"[preview] 写入封面失败: {ex}", flush=True)
     return proj
 
 
@@ -462,6 +561,36 @@ def _cleanup_stale_exports(keep: str) -> int:
     if removed:
         print(f"[export] 已清理 {removed} 个同皮肤旧导出项目目录", flush=True)
     return removed
+
+
+def push_to_mobile(
+    ship: str,
+    bundle: str,
+    name: str | None,
+    options: dict,
+    host: str,
+    port: int,
+    pair_code: str,
+    replace_existing: bool = False,
+) -> dict:
+    """导出壁纸并打包 ZIP，通过局域网推送到 LoomWall（织影壁纸）手机端。"""
+    try:
+        proj = _export_project(ship, bundle, name, options)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    try:
+        res = push_project_to_phone(
+            proj,
+            host=host,
+            port=port,
+            pair_code=pair_code,
+            replace_existing=bool(replace_existing),
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"推送失败: {e}"}
+    if res.get("ok"):
+        res["project"] = proj
+    return res
 
 
 def apply_skin(ship: str, bundle: str, name: str | None, options: dict) -> dict:
@@ -669,6 +798,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/api/health"):            self._send(200, {"ok": True, "plugins": registry.summary()})
             elif self.path.startswith("/api/library/downloaded"):
                 self._send(200, {"ok": True, "skins": downloaded_with_painting()})
+            elif self.path.startswith("/api/metadata/status"):
+                self._send(200, get_metadata_status())
             elif self.path.startswith("/api/backgrounds"):
                 ship = urllib.parse.unquote(self._query("ship", ""))
                 dirs = background_dirs(ROOT)
@@ -690,6 +821,18 @@ class Handler(BaseHTTPRequestHandler):
                 _mig = Path(os.environ.get("APPDATA", str(Path.home()))) / "nikke-dynamic-wallpaper" / "migrated_5173.json"
                 _items = json.loads(_mig.read_text(encoding="utf-8")) if _mig.exists() else {}
                 self._send(200, {"ok": True, "items": _items})
+            elif self.path.startswith("/api/mobile/discover"):
+                self._send(200, {"ok": True, "devices": discover_devices()})
+            elif self.path.startswith("/api/mobile/check-title"):
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                self._send(
+                    200,
+                    check_title_exists(
+                        (qs.get("host") or [""])[0],
+                        (qs.get("title") or [""])[0],
+                        int((qs.get("port") or ["38470"])[0] or 38470),
+                    ),
+                )
             elif self.path.startswith("/api/config"):
                 self._send(200, get_config())
             else:
@@ -750,6 +893,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, clear_all_downloads())
             elif self.path.startswith("/api/metadata/update"):
                 self._send(200, run_metadata_update())
+            elif self.path.startswith("/api/mobile/discover"):
+                self._send(200, {"ok": True, "devices": discover_devices()})
             elif self.path.startswith("/api/config"):
                 self._send(200, set_config(data.get("config") or {}))
             elif self.path.startswith("/api/log"):
@@ -766,6 +911,20 @@ class Handler(BaseHTTPRequestHandler):
                         data.get("bundle"),
                         data.get("name"),
                         data.get("options") or {},
+                    ),
+                )
+            elif self.path.startswith("/api/mobile/push"):
+                self._send(
+                    200,
+                    push_to_mobile(
+                        data.get("ship"),
+                        data.get("bundle"),
+                        data.get("name"),
+                        data.get("options") or {},
+                        data.get("host") or "",
+                        int(data.get("port") or 38470),
+                        data.get("pairCode") or "",
+                        bool(data.get("replaceExisting", False)),
                     ),
                 )
             elif self.path.startswith("/api/apply"):
@@ -816,6 +975,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, import_outpaint_results(ROOT))
             elif self.path.startswith("/api/backgrounds/delete-custom"):
                 self._send(200, delete_custom_background(ROOT, data.get("filename") or ""))
+            elif self.path.startswith("/api/backgrounds/sync"):
+                # 从 GameKee 官方大厅背景 API 增量/全量同步（空库全量，已有去重）
+                self._send(200, run_background_sync())
             elif self.path.startswith("/api/backgrounds/upscale"):
                 filename = data.get("filename") or ""
                 scale = int(data.get("scale") or 2)
@@ -886,8 +1048,9 @@ def main(port: int = 8864) -> None:
     导致前端连不上后端）。
     """
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"backend API listening on http://127.0.0.1:{port}")
-    logger.info("backend API listening on http://127.0.0.1:%s", port)
+    eff_proxy = resolve_proxy((config.get("proxy") or "").strip() or None)
+    print(f"backend API listening on http://127.0.0.1:{port} (proxy={eff_proxy or 'direct'})")
+    logger.info("backend API listening on http://127.0.0.1:%s (proxy=%s)", port, eff_proxy or "direct")
     server.serve_forever()
 
 

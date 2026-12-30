@@ -18,7 +18,9 @@ from core.wallpaper import (
     WALLPAPER_LAYOUT,
     bg_css_for_skin,
     export_defaults,
+    generate_preview_image,
     layout_storage_key,
+    preview_palette,
     project_dir_name,
     project_json,
     render_template,
@@ -83,6 +85,7 @@ class WallpaperSpineExporter(ExporterPlugin):
         # 背景图导出：官方(background) / 扩图导入(custom) / 临时超分(preview) 三处统一解析
         bg_image_opt = options.get("bgImage")
         bg_img_css_ref = None
+        bg_file = None
         if options.get("bg") == "image" and bg_image_opt:
             bg_file = resolve_background_file(options["root"], bg_image_opt)
             if bg_file is not None:
@@ -123,5 +126,14 @@ class WallpaperSpineExporter(ExporterPlugin):
                 indent=2,
             ),
             encoding="utf-8",
+        )
+        # 保证项目目录存在真实 preview.jpg（WE 缺封面会报错，手机端 WallpaperEnginePlus 也会拒收）。
+        generate_preview_image(
+            proj,
+            image_file=bg_file,
+            palette=preview_palette(skin, options.get("root")),
+            bg=options.get("bg", "monet"),
+            bg_color=options.get("bgColor"),
+            title=title,
         )
         return str(proj)
